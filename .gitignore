@@ -1,0 +1,28 @@
+# Flutter / Dart / Android 建置產物
+.dart_tool/
+.packages
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+android/.gradle/
+android/local.properties
+android/app/src/main/jniLibs/
+*.apk
+*.aab
+
+# IDE 本機路徑檔
+.idea/
+*.iml
+
+# Rust 建置產物
+rust_client/target/
+
+# 嚴格禁止任何簽章金鑰、私鑰與機密設定入庫
+*.key
+*.pem
+*.jks
+*.keystore
+key.properties
+*.env
+.env.*
+*secret*

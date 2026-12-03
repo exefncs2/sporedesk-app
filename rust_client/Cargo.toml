@@ -1,0 +1,27 @@
+[package]
+name = "sporedesk_client"
+version = "1.0.0"
+edition = "2021"
+description = "孢控（SporeDesk）Android 手機端 Rust FFI 核心：iroh 跨網免 IP、postcard 純二進位與 0x00 物理歸零"
+
+[lib]
+name = "sporedesk_client"
+crate-type = ["cdylib"]
+
+[dependencies]
+iroh = "1.5"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "io-util"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+zeroize = { version = "1.8", features = ["derive"] }
+base64 = "0.22"
+serde = { version = "1.0", features = ["derive"] }
+postcard = { version = "1.0", features = ["alloc"] }
+sha2 = "0.10"
+jni = "0.21"
+ndk-context = "0.1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
