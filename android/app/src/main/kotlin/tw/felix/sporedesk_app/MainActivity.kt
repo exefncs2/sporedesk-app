@@ -168,7 +168,7 @@ class MainActivity : FlutterFragmentActivity() {
 
                 "setAudioMuted" -> {
                     val muted = call.argument<Boolean>("muted") ?: false
-                    audioPlayer?.muted = muted
+                    audioPlayer?.setMuted(muted)
                     result.success(null)
                 }
 
@@ -198,7 +198,7 @@ class AudioPcmPlayer(
     private var track: AudioTrack? = null
     private var released = false
     @Volatile
-    var muted: Boolean = false
+    private var muted: Boolean = false
 
     init {
         try {
@@ -206,7 +206,7 @@ class AudioPcmPlayer(
             val channelMask = AudioFormat.CHANNEL_OUT_STEREO
             val encoding = AudioFormat.ENCODING_PCM_16BIT
             val minBuf = AudioTrack.getMinBufferSize(sampleRate, channelMask, encoding)
-                .coerceAtLeast(3840 * 2)
+                .coerceAtLeast(3840 * 4)
             val attrs = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
@@ -230,12 +230,27 @@ class AudioPcmPlayer(
         }
     }
 
-    override fun onAudioPcm(pcm: ByteArray) {
-        if (muted || released || pcm.isEmpty()) return
+    fun setMuted(mute: Boolean) {
+        muted = mute
         synchronized(lock) {
             if (released) return
             try {
-                track?.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
+                // 直接調整原生混音音量，避免停寫導致 AudioTrack underrun 或解除靜音後卡頓
+                track?.setVolume(if (mute) 0.0f else 1.0f)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    override fun onAudioPcm(pcm: ByteArray) {
+        if (released || pcm.isEmpty()) return
+        // 確保寫入長度對齊 4 bytes（16-bit 立體聲每幀 4 bytes）
+        val alignedLen = pcm.size and 0x7FFFFFFC
+        if (alignedLen <= 0) return
+        synchronized(lock) {
+            if (released) return
+            try {
+                track?.write(pcm, 0, alignedLen, AudioTrack.WRITE_BLOCKING)
             } catch (_: Throwable) {
             }
         }

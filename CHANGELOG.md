@@ -2,6 +2,11 @@
 
 本文件記錄 **SporeDesk App（孢控 Android 用戶端）** 的所有重要版本更新。格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，版本號遵循語意化版本（Semantic Versioning）。
 
+## [v1.2.1] - 2026-12-06
+
+### 修正
+- **修復解除靜音後聲音卡頓**：`AudioPcmPlayer` 改用原生 `AudioTrack.setVolume(0.0f / 1.0f)` 切換靜音，並改為 4-byte 幀對齊的 `WRITE_BLOCKING` 搭配 80ms 緩衝，消除停寫造成的 underrun 與切幀爆音。
+
 ## [v1.2.0] - 2026-12-05
 
 ### 新增功能與介面大改版
