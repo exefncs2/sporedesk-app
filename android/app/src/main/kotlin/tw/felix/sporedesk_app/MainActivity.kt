@@ -1,6 +1,9 @@
 package tw.felix.sporedesk_app
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Build
@@ -35,9 +38,16 @@ class MainActivity : FlutterFragmentActivity() {
 
         @JvmStatic
         external fun nativeStopH264Stream()
+
+        @JvmStatic
+        external fun nativeStartAudioStream(callback: AudioPcmCallback): Int
+
+        @JvmStatic
+        external fun nativeStopAudioStream()
     }
 
     private var h264Decoder: H264SurfaceDecoder? = null
+    private var audioPlayer: AudioPcmPlayer? = null
     private var screenChannel: MethodChannel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -47,6 +57,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onDestroy() {
         stopH264Internal()
+        stopAudioInternal()
         super.onDestroy()
     }
 
@@ -57,6 +68,15 @@ class MainActivity : FlutterFragmentActivity() {
         }
         h264Decoder?.release()
         h264Decoder = null
+    }
+
+    private fun stopAudioInternal() {
+        try {
+            nativeStopAudioStream()
+        } catch (_: Throwable) {
+        }
+        audioPlayer?.release()
+        audioPlayer = null
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -121,6 +141,37 @@ class MainActivity : FlutterFragmentActivity() {
                     result.success(count)
                 }
 
+                "startAudio" -> {
+                    stopAudioInternal()
+                    val player = AudioPcmPlayer(
+                        onEnded = { msg ->
+                            runOnUiThread {
+                                screenChannel?.invokeMethod("onAudioEnded", msg)
+                            }
+                        },
+                    )
+                    audioPlayer = player
+                    val rc = nativeStartAudioStream(player)
+                    if (rc != 0) {
+                        player.release()
+                        audioPlayer = null
+                        result.error("AUDIO_START_ERR", "啟動音訊串流失敗 (rc=$rc)", null)
+                    } else {
+                        result.success(true)
+                    }
+                }
+
+                "stopAudio" -> {
+                    stopAudioInternal()
+                    result.success(null)
+                }
+
+                "setAudioMuted" -> {
+                    val muted = call.argument<Boolean>("muted") ?: false
+                    audioPlayer?.muted = muted
+                    result.success(null)
+                }
+
                 else -> result.notImplemented()
             }
         }
@@ -130,6 +181,89 @@ class MainActivity : FlutterFragmentActivity() {
 interface H264NalCallback {
     fun onH264Nal(nal: ByteArray)
     fun onH264Ended(reason: String)
+}
+
+interface AudioPcmCallback {
+    fun onAudioPcm(pcm: ByteArray)
+    fun onAudioEnded(reason: String)
+}
+
+/**
+ * 原生 Android AudioTrack 低延遲播放器：直接播放主機端 48kHz 16-bit 立體聲 PCM 串流。
+ */
+class AudioPcmPlayer(
+    private val onEnded: (String) -> Unit,
+) : AudioPcmCallback {
+    private val lock = Any()
+    private var track: AudioTrack? = null
+    private var released = false
+    @Volatile
+    var muted: Boolean = false
+
+    init {
+        try {
+            val sampleRate = 48000
+            val channelMask = AudioFormat.CHANNEL_OUT_STEREO
+            val encoding = AudioFormat.ENCODING_PCM_16BIT
+            val minBuf = AudioTrack.getMinBufferSize(sampleRate, channelMask, encoding)
+                .coerceAtLeast(3840 * 2)
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+            val fmt = AudioFormat.Builder()
+                .setSampleRate(sampleRate)
+                .setEncoding(encoding)
+                .setChannelMask(channelMask)
+                .build()
+            val builder = AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(fmt)
+                .setBufferSizeInBytes(minBuf)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+            }
+            track = builder.build().apply { play() }
+        } catch (_: Throwable) {
+            track = null
+        }
+    }
+
+    override fun onAudioPcm(pcm: ByteArray) {
+        if (muted || released || pcm.isEmpty()) return
+        synchronized(lock) {
+            if (released) return
+            try {
+                track?.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    override fun onAudioEnded(reason: String) {
+        if (!released) {
+            onEnded(reason)
+        }
+    }
+
+    fun release() {
+        synchronized(lock) {
+            if (released) return
+            released = true
+            try {
+                track?.pause()
+                track?.flush()
+                track?.stop()
+            } catch (_: Throwable) {
+            }
+            try {
+                track?.release()
+            } catch (_: Throwable) {
+            }
+            track = null
+        }
+    }
 }
 
 /**

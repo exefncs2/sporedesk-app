@@ -75,13 +75,26 @@ static SESSION_CELL: OnceLock<Mutex<Option<ActiveSession>>> = OnceLock::new();
 static LATEST_FRAME: OnceLock<Mutex<LatestFrameSlot>> = OnceLock::new();
 static STREAM_TASK: OnceLock<Mutex<Option<tokio::task::JoinHandle<()>>>> = OnceLock::new();
 static H264_TASK: OnceLock<Mutex<Option<tokio::task::JoinHandle<()>>>> = OnceLock::new();
+static AUDIO_TASK: OnceLock<Mutex<Option<tokio::task::JoinHandle<()>>>> = OnceLock::new();
 
 fn h264_task_mutex() -> &'static Mutex<Option<tokio::task::JoinHandle<()>>> {
     H264_TASK.get_or_init(|| Mutex::new(None))
 }
 
+fn audio_task_mutex() -> &'static Mutex<Option<tokio::task::JoinHandle<()>>> {
+    AUDIO_TASK.get_or_init(|| Mutex::new(None))
+}
+
 fn stop_h264_task() {
     if let Ok(mut guard) = h264_task_mutex().lock() {
+        if let Some(h) = guard.take() {
+            h.abort();
+        }
+    }
+}
+
+fn stop_audio_task() {
+    if let Ok(mut guard) = audio_task_mutex().lock() {
         if let Some(h) = guard.take() {
             h.abort();
         }
@@ -192,6 +205,7 @@ enum ControlCommand {
         fps: u8,
         bitrate_kbps: u16,
     },
+    StartAudioStream,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -543,6 +557,7 @@ async fn exchange_on_conn(
 fn close_existing_session(slot: &mut Option<ActiveSession>) {
     stop_stream_task();
     stop_h264_task();
+    stop_audio_task();
     if let Some(ActiveSession { ep, conn }) = slot.take() {
         if let Ok(rt) = shared_rt() {
             rt.block_on(async {
@@ -1005,6 +1020,7 @@ pub extern "system" fn Java_tw_felix_sporedesk_1app_MainActivity_nativeStartH264
     };
 
     stop_h264_task();
+    stop_audio_task();
     let w = width.clamp(640, 1920) as u16;
     let f = fps.clamp(15, 60) as u8;
     let br = bitrate_kbps.clamp(500, 8000) as u16;
@@ -1101,6 +1117,94 @@ pub extern "system" fn Java_tw_felix_sporedesk_1app_MainActivity_nativeStopH264S
     _class: jni::objects::JClass,
 ) {
     stop_h264_task();
+}
+
+/// 啟動低延遲 PCM 音訊串流（48kHz / 2ch / s16le）並直接透過 JNI 回呼給 Android AudioTrack。
+#[no_mangle]
+pub extern "system" fn Java_tw_felix_sporedesk_1app_MainActivity_nativeStartAudioStream(
+    env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+    callback: jni::objects::JObject,
+) -> jni::sys::jint {
+    let Ok(vm) = env.get_java_vm() else {
+        return -1;
+    };
+    let Ok(cb_ref) = env.new_global_ref(callback) else {
+        return -2;
+    };
+    let Ok(conn) = clone_active_conn() else {
+        return -3;
+    };
+    let Ok(rt) = shared_rt() else {
+        return -4;
+    };
+
+    stop_audio_task();
+
+    let handle = rt.spawn(async move {
+        let stream_res: Result<(), String> = async {
+            let (mut send, mut recv) = conn
+                .open_bi()
+                .await
+                .map_err(|e| format!("開啟音訊串流失敗：{e}"))?;
+            let cmd = ControlCommand::StartAudioStream;
+            let mut req_bin = postcard::to_allocvec(&cmd).map_err(|e| format!("{e}"))?;
+            send.write_all(&req_bin)
+                .await
+                .map_err(|e| format!("送出音訊請求失敗：{e}"))?;
+            req_bin.zeroize();
+            send.finish().map_err(|e| format!("{e}"))?;
+
+            let mut tmp = vec![0u8; 3840];
+            loop {
+                let n = match recv.read(&mut tmp).await {
+                    Ok(Some(n)) if n > 0 => n,
+                    Ok(_) => break,
+                    Err(e) => return Err(format!("音訊讀取中斷：{e}")),
+                };
+                if let Ok(mut jenv) = vm.attach_current_thread() {
+                    if let Ok(jarr) = jenv.byte_array_from_slice(&tmp[..n]) {
+                        let _ = jenv.call_method(
+                            cb_ref.as_obj(),
+                            "onAudioPcm",
+                            "([B)V",
+                            &[jni::objects::JValue::Object(&jarr.into())],
+                        );
+                    }
+                }
+                tmp[..n].zeroize();
+            }
+            Ok(())
+        }
+        .await;
+
+        if let Err(msg) = stream_res {
+            if let Ok(mut jenv) = vm.attach_current_thread() {
+                if let Ok(jmsg) = jenv.new_string(&msg) {
+                    let _ = jenv.call_method(
+                        cb_ref.as_obj(),
+                        "onAudioEnded",
+                        "(Ljava/lang/String;)V",
+                        &[jni::objects::JValue::Object(&jmsg.into())],
+                    );
+                }
+            }
+        }
+    });
+
+    if let Ok(mut guard) = audio_task_mutex().lock() {
+        *guard = Some(handle);
+    }
+    0
+}
+
+/// 停止背景音訊串流接收。
+#[no_mangle]
+pub extern "system" fn Java_tw_felix_sporedesk_1app_MainActivity_nativeStopAudioStream(
+    _env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+) {
+    stop_audio_task();
 }
 
 /// 安全關閉遠端桌面持久連線（發送 Bye 並釋放端點）。
