@@ -23,6 +23,7 @@ class KeyVault {
   static const _kPhonePriv = 'sporedesk_iroh_phone_priv_b64';
   static const _kPhonePub = 'sporedesk_iroh_phone_pub_b64';
   static const _kHostId = 'sporedesk_iroh_host_id_b64';
+  static const _kWolMac = 'sporedesk_wol_mac';
 
   final LocalAuthentication _auth = LocalAuthentication();
 
@@ -75,5 +76,13 @@ class KeyVault {
       hostId: id,
       hostFingerprint: SporeDeskFfi.instance.fingerprint(id),
     );
+  }
+
+  Future<void> saveWolMac(String mac) async {
+    await _storage.write(key: _kWolMac, value: mac.trim().toUpperCase());
+  }
+
+  Future<String?> loadWolMac() async {
+    return _storage.read(key: _kWolMac);
   }
 }

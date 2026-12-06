@@ -2,6 +2,15 @@
 
 本文件記錄 **SporeDesk App（孢控 Android 用戶端）** 的所有重要版本更新。格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，版本號遵循語意化版本（Semantic Versioning）。
 
+## [v1.2.2] - 2026-12-06
+
+### 修正
+- **修復 v1.2.1 音訊無聲與相位錯位**：`AudioPcmPlayer` 補上 4-byte 殘餘暫存（remainder buffer）避免跨封包丟棄位元組，改回 `WRITE_NON_BLOCKING` 消除阻塞 Rust 接收執行緒與搶鎖死鎖，並加入 Low-Latency 降級相容與 `ERROR_DEAD_OBJECT` 自動重建恢復。
+
+### 新增功能
+- **睡眠喚醒機制（Wake-on-LAN）**：新增 `WolService` 廣播 UDP Port 9 Magic Packet（連發 3 次），於首頁與遠端桌面設定面板提供「喚醒睡眠主機」、「設定喚醒 MAC」與「喚醒螢幕」操作。
+- **手機休眠喚醒自動恢復**：`RemoteDesktopPage` 監聽 `AppLifecycleState.resumed`，手機休眠或切回前景時自動恢復連線與重啟音訊串流。
+
 ## [v1.2.1] - 2026-12-06
 
 ### 修正

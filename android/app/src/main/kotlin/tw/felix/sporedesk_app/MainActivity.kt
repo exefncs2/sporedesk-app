@@ -200,33 +200,85 @@ class AudioPcmPlayer(
     @Volatile
     private var muted: Boolean = false
 
+    // 4-byte 幀對齊殘餘暫存（16-bit 立體聲每幀 4 bytes，避免跨封包切斷造成相位錯位）
+    private val remainder = ByteArray(4)
+    private var remainderLen = 0
+    private var writeBuf = ByteArray(4096)
+
     init {
-        try {
-            val sampleRate = 48000
-            val channelMask = AudioFormat.CHANNEL_OUT_STEREO
-            val encoding = AudioFormat.ENCODING_PCM_16BIT
-            val minBuf = AudioTrack.getMinBufferSize(sampleRate, channelMask, encoding)
-                .coerceAtLeast(3840 * 4)
-            val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                .build()
-            val fmt = AudioFormat.Builder()
-                .setSampleRate(sampleRate)
-                .setEncoding(encoding)
-                .setChannelMask(channelMask)
-                .build()
-            val builder = AudioTrack.Builder()
-                .setAudioAttributes(attrs)
-                .setAudioFormat(fmt)
-                .setBufferSizeInBytes(minBuf)
-                .setTransferMode(AudioTrack.MODE_STREAM)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-            }
-            track = builder.build().apply { play() }
+        initTrackLocked()
+    }
+
+    private fun buildTrack(lowLatency: Boolean): AudioTrack {
+        val sampleRate = 48000
+        val channelMask = AudioFormat.CHANNEL_OUT_STEREO
+        val encoding = AudioFormat.ENCODING_PCM_16BIT
+        val minBuf = AudioTrack.getMinBufferSize(sampleRate, channelMask, encoding)
+            .coerceAtLeast(3840 * 4)
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+        val fmt = AudioFormat.Builder()
+            .setSampleRate(sampleRate)
+            .setEncoding(encoding)
+            .setChannelMask(channelMask)
+            .build()
+        val builder = AudioTrack.Builder()
+            .setAudioAttributes(attrs)
+            .setAudioFormat(fmt)
+            .setBufferSizeInBytes(minBuf)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+        if (lowLatency && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+        }
+        return builder.build()
+    }
+
+    private fun initTrackLocked() {
+        releaseTrackOnlyLocked()
+        val candidate = try {
+            buildTrack(lowLatency = true)
         } catch (_: Throwable) {
+            try {
+                buildTrack(lowLatency = false)
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        if (candidate != null && candidate.state == AudioTrack.STATE_INITIALIZED) {
+            try {
+                candidate.setVolume(if (muted) 0.0f else 1.0f)
+                candidate.play()
+                track = candidate
+            } catch (_: Throwable) {
+                try {
+                    candidate.release()
+                } catch (_: Throwable) {
+                }
+                track = null
+            }
+        } else {
+            try {
+                candidate?.release()
+            } catch (_: Throwable) {
+            }
             track = null
+        }
+    }
+
+    private fun releaseTrackOnlyLocked() {
+        val t = track ?: return
+        track = null
+        try {
+            t.pause()
+            t.flush()
+            t.stop()
+        } catch (_: Throwable) {
+        }
+        try {
+            t.release()
+        } catch (_: Throwable) {
         }
     }
 
@@ -244,15 +296,50 @@ class AudioPcmPlayer(
 
     override fun onAudioPcm(pcm: ByteArray) {
         if (released || pcm.isEmpty()) return
-        // 確保寫入長度對齊 4 bytes（16-bit 立體聲每幀 4 bytes）
-        val alignedLen = pcm.size and 0x7FFFFFFC
-        if (alignedLen <= 0) return
         synchronized(lock) {
             if (released) return
-            try {
-                track?.write(pcm, 0, alignedLen, AudioTrack.WRITE_BLOCKING)
-            } catch (_: Throwable) {
+            if (track == null) {
+                initTrackLocked()
+                if (track == null) return
             }
+
+            // 拼接前一次殘餘位元組，確保 4-byte 幀對齊且絕不丟棄位元組
+            val total = remainderLen + pcm.size
+            val alignedLen = total and 0x7FFFFFFC
+            val newRem = total - alignedLen
+
+            if (alignedLen > 0) {
+                val src: ByteArray
+                if (remainderLen == 0) {
+                    src = pcm
+                } else {
+                    if (writeBuf.size < alignedLen) {
+                        writeBuf = ByteArray(alignedLen)
+                    }
+                    System.arraycopy(remainder, 0, writeBuf, 0, remainderLen)
+                    System.arraycopy(pcm, 0, writeBuf, remainderLen, alignedLen - remainderLen)
+                    src = writeBuf
+                }
+
+                try {
+                    // 使用 WRITE_NON_BLOCKING 避免阻塞 Rust Tokio 網路接收執行緒與 setMuted 搶鎖死鎖
+                    val written = track?.write(src, 0, alignedLen, AudioTrack.WRITE_NON_BLOCKING) ?: 0
+                    if (written == AudioTrack.ERROR_DEAD_OBJECT || written == AudioTrack.ERROR_INVALID_OPERATION) {
+                        initTrackLocked()
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+
+            // 保存本次尾數（0..3 bytes）供下次拼接
+            if (newRem > 0) {
+                if (alignedLen == 0) {
+                    System.arraycopy(pcm, 0, remainder, remainderLen, pcm.size)
+                } else {
+                    System.arraycopy(pcm, pcm.size - newRem, remainder, 0, newRem)
+                }
+            }
+            remainderLen = newRem
         }
     }
 
@@ -266,17 +353,8 @@ class AudioPcmPlayer(
         synchronized(lock) {
             if (released) return
             released = true
-            try {
-                track?.pause()
-                track?.flush()
-                track?.stop()
-            } catch (_: Throwable) {
-            }
-            try {
-                track?.release()
-            } catch (_: Throwable) {
-            }
-            track = null
+            remainderLen = 0
+            releaseTrackOnlyLocked()
         }
     }
 }

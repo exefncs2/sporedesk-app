@@ -7,6 +7,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'remote_desktop_page.dart';
 import 'services/key_vault.dart';
 import 'services/sporedesk_ffi.dart';
+import 'services/wol_service.dart';
 
 /// 頂層靜態函式供 Isolate.run 呼叫，避免閉包隱式捕獲 State/this 導致 SendPort.send() 報錯。
 Uint8List _runPairInIsolate(String qrUri, Uint8List phonePriv, String label) {
@@ -96,6 +97,7 @@ class _SporeDeskHomePageState extends State<SporeDeskHomePage> {
   Uint8List? _phonePriv;
   String _phoneFp = '初始化中...';
   BoundHostInfo? _boundHost;
+  String _wolMac = WolService.defaultMac;
   String _logOutput = '免填 IP、免插線：請先點「掃描電腦 QR Code」綁定唯一金鑰';
   bool _busy = false;
 
@@ -116,11 +118,15 @@ class _SporeDeskHomePageState extends State<SporeDeskHomePage> {
     try {
       final kp = await _vault.ensurePhoneKeypair();
       final bound = await _vault.loadBoundHost();
+      final savedMac = await _vault.loadWolMac();
       if (!mounted) return;
       setState(() {
         _phonePriv = kp.priv;
         _phoneFp = kp.fingerprint;
         _boundHost = bound;
+        if (savedMac != null && savedMac.isNotEmpty) {
+          _wolMac = savedMac;
+        }
         if (bound != null) {
           _logOutput = '已鎖定主機 ${bound.hostFingerprint}，換任何 Wi-Fi / 5G 皆可驗證指紋後直連';
         }
@@ -129,6 +135,71 @@ class _SporeDeskHomePageState extends State<SporeDeskHomePage> {
       if (!mounted) return;
       setState(() => _logOutput = '初始化失敗：$e');
     }
+  }
+
+  Future<void> _sendWolWake() async {
+    if (_wolMac.trim().isEmpty) {
+      await _editWolMacDialog();
+      if (_wolMac.trim().isEmpty) return;
+    }
+    setState(() {
+      _busy = true;
+      _logOutput = '正在廣播網路喚醒封包至 $_wolMac...';
+    });
+    try {
+      await WolService.sendMagicPacket(_wolMac);
+      if (!mounted) return;
+      setState(() {
+        _logOutput = '已送出 Wake-on-LAN 魔術封包（$_wolMac）× 3，請稍候 2~5 秒主機從睡眠喚醒後即可直連';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _logOutput = '網路喚醒失敗：$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _editWolMacDialog() async {
+    final ctrl = TextEditingController(text: _wolMac);
+    final saved = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('設定喚醒主機 MAC 位址'),
+        content: TextField(
+          controller: ctrl,
+          decoration: const InputDecoration(
+            labelText: '有線網卡 MAC',
+            hintText: 'AA:BB:CC:DD:EE:FF',
+          ),
+          autofocus: true,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('儲存'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (saved == null || saved.isEmpty) return;
+    if (WolService.parseMac(saved) == null) {
+      if (!mounted) return;
+      setState(() => _logOutput = 'MAC 位址格式無效：$saved（範例：AA:BB:CC:DD:EE:FF）');
+      return;
+    }
+    final normalized = saved.replaceAll('-', ':').toUpperCase();
+    await _vault.saveWolMac(normalized);
+    if (!mounted) return;
+    setState(() {
+      _wolMac = normalized;
+      _logOutput = '已更新喚醒主機 MAC：$normalized';
+    });
   }
 
   Future<void> _openQrScanner() async {
@@ -545,6 +616,16 @@ class _SporeDeskHomePageState extends State<SporeDeskHomePage> {
                 onPressed: _busy ? null : () => _runCommand(0, 'PING'),
                 icon: const Icon(Icons.bolt_rounded, size: 18),
                 label: const Text('連線測速'),
+              ),
+              FilledButton.tonalIcon(
+                onPressed: _busy ? null : _sendWolWake,
+                icon: const Icon(Icons.power_settings_new_rounded, size: 18),
+                label: const Text('喚醒睡眠主機'),
+              ),
+              OutlinedButton.icon(
+                onPressed: _busy ? null : _editWolMacDialog,
+                icon: const Icon(Icons.settings_ethernet_rounded, size: 18),
+                label: const Text('喚醒 MAC'),
               ),
             ],
           ),

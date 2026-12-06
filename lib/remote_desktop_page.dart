@@ -5,7 +5,9 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'services/key_vault.dart';
 import 'services/sporedesk_ffi.dart';
+import 'services/wol_service.dart';
 
 void _runSessionConnectInIsolate(Uint8List hostId, Uint8List phonePriv) {
   SporeDeskFfi.instance.sessionConnect(hostId: hostId, phonePriv: phonePriv);
@@ -73,9 +75,12 @@ class RemoteDesktopPage extends StatefulWidget {
   State<RemoteDesktopPage> createState() => _RemoteDesktopPageState();
 }
 
-class _RemoteDesktopPageState extends State<RemoteDesktopPage> {
+class _RemoteDesktopPageState extends State<RemoteDesktopPage>
+    with WidgetsBindingObserver {
   static const MethodChannel _screenChannel =
       MethodChannel('tw.felix.sporedesk/screen');
+  final KeyVault _vault = KeyVault();
+  bool _wasPaused = false;
 
   int? _textureId;
   int _videoW = 1280;
@@ -129,6 +134,7 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     SystemChrome.setPreferredOrientations(const [
       DeviceOrientation.landscapeLeft,
@@ -137,6 +143,43 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage> {
     _setKeepScreenOn(true);
     _screenChannel.setMethodCallHandler(_handleNativeCallback);
     _connectAndStream();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_disposed || !mounted) return;
+    if (state == AppLifecycleState.paused) {
+      _wasPaused = true;
+    } else if (state == AppLifecycleState.resumed && _wasPaused) {
+      _wasPaused = false;
+      if (_error != null) {
+        _showToast('從休眠喚醒，正在自動重連...');
+        _connectAndStream();
+      } else if (!_connecting) {
+        // 手機休眠喚醒後音訊路由可能重置，自動重啟音訊串流確保有聲
+        _startAudio();
+      }
+    }
+  }
+
+  Future<void> _sendWolWake() async {
+    try {
+      final mac = (await _vault.loadWolMac()) ?? WolService.defaultMac;
+      if (mac.trim().isEmpty) {
+        _showToast('請先於首頁選單設定喚醒主機 MAC 位址');
+        return;
+      }
+      await WolService.sendMagicPacket(mac);
+      _showToast('已送出網路喚醒封包 ($mac)');
+    } catch (e) {
+      _showToast('喚醒失敗：$e');
+    }
+  }
+
+  void _wakeHostScreen() {
+    _sendInput(actionType: 5, a: 2, b: 0);
+    _sendInput(actionType: 5, a: -2, b: 0);
+    _showToast('已送出喚醒螢幕訊號');
   }
 
   Future<dynamic> _handleNativeCallback(MethodCall call) async {
@@ -397,18 +440,6 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage> {
     _sendInput(actionType: 6, a: 0, b: 2); // 左鍵放開
   }
 
-  // ── 直點觸控模式（絕對座標點擊，適合快速點按鈕與表單）──
-
-  void _sendDirectClick(Offset localPos, Size videoBoxSize, int button) {
-    if (videoBoxSize.width <= 0 || videoBoxSize.height <= 0) return;
-    final xPermille =
-        ((localPos.dx / videoBoxSize.width) * 1000).round().clamp(0, 1000);
-    final yPermille =
-        ((localPos.dy / videoBoxSize.height) * 1000).round().clamp(0, 1000);
-    // actionType 0 = 左鍵 ClickAt，actionType 1 = 右鍵 ClickAt
-    _sendInput(actionType: button == 1 ? 1 : 0, a: xPermille, b: yPermille);
-  }
-
   void _toggleLeftHold() {
     final next = !_leftHolding;
     setState(() => _leftHolding = next);
@@ -466,6 +497,7 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage> {
   @override
   void dispose() {
     _disposed = true;
+    WidgetsBinding.instance.removeObserver(this);
     _fpsTimer?.cancel();
     _toastTimer?.cancel();
     _screenChannel.setMethodCallHandler(null);
@@ -1004,6 +1036,36 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage> {
               ],
             ),
             const Divider(color: Colors.white12, height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _wakeHostScreen,
+                    icon: const Icon(Icons.wb_sunny_rounded, size: 15),
+                    label: const Text('喚醒螢幕', style: TextStyle(fontSize: 11)),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFF38BDF8),
+                      side: const BorderSide(color: Color(0x5538BDF8)),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _sendWolWake,
+                    icon: const Icon(Icons.power_settings_new_rounded, size: 15),
+                    label: const Text('喚醒主機', style: TextStyle(fontSize: 11)),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFF34D399),
+                      side: const BorderSide(color: Color(0x5534D399)),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
