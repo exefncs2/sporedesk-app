@@ -5,9 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'services/key_vault.dart';
 import 'services/sporedesk_ffi.dart';
-import 'services/wol_service.dart';
 
 void _runSessionConnectInIsolate(Uint8List hostId, Uint8List phonePriv) {
   SporeDeskFfi.instance.sessionConnect(hostId: hostId, phonePriv: phonePriv);
@@ -79,7 +77,6 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
     with WidgetsBindingObserver {
   static const MethodChannel _screenChannel =
       MethodChannel('tw.felix.sporedesk/screen');
-  final KeyVault _vault = KeyVault();
   bool _wasPaused = false;
 
   int? _textureId;
@@ -130,6 +127,8 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
   String? _error;
   String? _toastText;
   Timer? _toastTimer;
+  bool _confirmSleep = false;
+  Timer? _confirmSleepTimer;
 
   @override
   void initState() {
@@ -159,20 +158,6 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
         // 手機休眠喚醒後音訊路由可能重置，自動重啟音訊串流確保有聲
         _startAudio();
       }
-    }
-  }
-
-  Future<void> _sendWolWake() async {
-    try {
-      final mac = (await _vault.loadWolMac()) ?? WolService.defaultMac;
-      if (mac.trim().isEmpty) {
-        _showToast('請先於首頁選單設定喚醒主機 MAC 位址');
-        return;
-      }
-      await WolService.sendMagicPacket(mac);
-      _showToast('已送出網路喚醒封包 ($mac)');
-    } catch (e) {
-      _showToast('喚醒失敗：$e');
     }
   }
 
@@ -500,6 +485,7 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
     WidgetsBinding.instance.removeObserver(this);
     _fpsTimer?.cancel();
     _toastTimer?.cancel();
+    _confirmSleepTimer?.cancel();
     _screenChannel.setMethodCallHandler(null);
     _setKeepScreenOn(false);
     _stopAudio();
@@ -663,7 +649,9 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
                 color: Colors.white,
               ),
               Text(
-                '$_fps',
+                (_fps <= 3 && _lastDecodedFrames > 0 && _error == null)
+                    ? '省流'
+                    : '$_fps',
                 style: TextStyle(
                   fontSize: 9,
                   fontWeight: FontWeight.w700,
@@ -958,7 +946,9 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
                 ),
                 const Spacer(),
                 Text(
-                  '$_fps fps · H.264',
+                  (_fps <= 3 && _lastDecodedFrames > 0 && _error == null)
+                      ? '靜止省流 · H.264'
+                      : '$_fps fps · H.264',
                   style: const TextStyle(
                     color: Color(0xFF34D399),
                     fontSize: 11,
@@ -1036,48 +1026,52 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
               ],
             ),
             const Divider(color: Colors.white12, height: 14),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _wakeHostScreen,
-                    icon: const Icon(Icons.wb_sunny_rounded, size: 15),
-                    label: const Text('喚醒螢幕', style: TextStyle(fontSize: 11)),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: const Color(0xFF38BDF8),
-                      side: const BorderSide(color: Color(0x5538BDF8)),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  ),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: _wakeHostScreen,
+                icon: const Icon(Icons.wb_sunny_rounded, size: 15),
+                label: const Text('喚醒電腦螢幕', style: TextStyle(fontSize: 12)),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFF38BDF8),
+                  side: const BorderSide(color: Color(0x5538BDF8)),
+                  visualDensity: VisualDensity.compact,
                 ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _sendWolWake,
-                    icon: const Icon(Icons.power_settings_new_rounded, size: 15),
-                    label: const Text('喚醒主機', style: TextStyle(fontSize: 11)),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: const Color(0xFF34D399),
-                      side: const BorderSide(color: Color(0x5534D399)),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  ),
-                ),
-              ],
+              ),
             ),
             const SizedBox(height: 6),
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
                 onPressed: () {
+                  if (!_confirmSleep) {
+                    setState(() => _confirmSleep = true);
+                    _confirmSleepTimer?.cancel();
+                    _confirmSleepTimer = Timer(const Duration(seconds: 3), () {
+                      if (mounted) setState(() => _confirmSleep = false);
+                    });
+                    _showToast('無遠端喚醒設備，請再點一次確認睡眠');
+                    return;
+                  }
+                  _confirmSleepTimer?.cancel();
+                  setState(() => _confirmSleep = false);
                   _sendInput(actionType: 4, a: 3);
                   _showToast('已送出主機輕度睡眠指令');
                 },
                 icon: const Icon(Icons.bedtime_rounded, size: 16),
-                label: const Text('讓主機進入輕度睡眠', style: TextStyle(fontSize: 12)),
+                label: Text(
+                  _confirmSleep ? '再點一次確認進入睡眠' : '讓主機進入輕度睡眠',
+                  style: const TextStyle(fontSize: 12),
+                ),
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: const Color(0xFFFCD34D),
-                  side: const BorderSide(color: Color(0x55FCD34D)),
+                  foregroundColor: _confirmSleep
+                      ? const Color(0xFFFCA5A5)
+                      : const Color(0xFFFCD34D),
+                  side: BorderSide(
+                    color: _confirmSleep
+                        ? const Color(0x99EF4444)
+                        : const Color(0x55FCD34D),
+                  ),
                   visualDensity: VisualDensity.compact,
                 ),
               ),
