@@ -80,8 +80,8 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
   bool _wasPaused = false;
 
   int? _textureId;
-  int _videoW = 1280;
-  int _videoH = 720;
+  int _videoW = 1920;
+  int _videoH = 1080;
   int _lastDecodedFrames = 0;
   int _fps = 0;
   Timer? _fpsTimer;
@@ -104,7 +104,7 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
   // 可拖曳懸浮球位置（預設右上角）
   Offset? _fabPos;
 
-  _StreamPreset _preset = _StreamPreset.p720f45;
+  _StreamPreset _preset = _StreamPreset.p1080f45;
   double _mouseSpeed = 1.35;
 
   // 觸控板累積與雙指右鍵偵測
@@ -282,6 +282,7 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
     _showToast('切換畫質：${next.label}');
     try {
       await _startH264();
+      await _startAudio();
     } catch (e) {
       if (mounted) setState(() => _error = '切換畫質失敗：$e');
     }

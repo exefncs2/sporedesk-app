@@ -2,6 +2,12 @@
 
 本文件記錄 **SporeDesk App（孢控 Android 用戶端）** 的所有重要版本更新。格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，版本號遵循語意化版本（Semantic Versioning）。
 
+## [v1.2.4] - 2026-12-14
+
+### 修正與體驗最佳化
+- **修復切換畫質後遠端音訊中斷**：`_switchPreset()` 於重建 H.264 串流後自動補呼叫 `_startAudio()`（並同步既有靜音狀態），解決底層 `nativeStartH264Stream` 重置音訊任務導致切畫質後無聲的問題。
+- **預設畫質升級為 `1080p`**：配合主機端 GTX 960 NVENC 原生直通硬體編碼（免縮放、更低記憶體與 CPU 消耗），將進入遠端桌面預設畫質改為 `1080p 45fps`（主機端自動對齊 100Hz 螢幕整數倍 `50fps`）。
+
 ## [v1.2.3] - 2026-12-14
 
 ### 介面精簡與防呆改良
