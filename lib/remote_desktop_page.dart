@@ -37,12 +37,19 @@ Future<void> _spawnSessionClose() {
 }
 
 enum _StreamPreset {
-  p720f45('720p 45fps', 1280, 45, 2500),
-  p720f60('720p 60fps', 1280, 60, 3200),
-  p1080f45('1080p 45fps', 1920, 45, 4200);
+  p720f45('720p 45fps', '720p', 1280, 45, 2500),
+  p720f60('720p 60fps', '720p60', 1280, 60, 3200),
+  p1080f45('1080p 45fps', '1080p', 1920, 45, 4200);
 
-  const _StreamPreset(this.label, this.width, this.fps, this.bitrateKbps);
+  const _StreamPreset(
+    this.label,
+    this.shortLabel,
+    this.width,
+    this.fps,
+    this.bitrateKbps,
+  );
   final String label;
+  final String shortLabel;
   final int width;
   final int fps;
   final int bitrateKbps;
@@ -84,6 +91,7 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
   int _videoH = 1080;
   int _lastDecodedFrames = 0;
   int _fps = 0;
+  String _encoderTier = '';
   Timer? _fpsTimer;
 
   bool _connecting = true;
@@ -159,12 +167,6 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
         _startAudio();
       }
     }
-  }
-
-  void _wakeHostScreen() {
-    _sendInput(actionType: 5, a: 2, b: 0);
-    _sendInput(actionType: 5, a: -2, b: 0);
-    _showToast('已送出喚醒螢幕訊號');
   }
 
   Future<dynamic> _handleNativeCallback(MethodCall call) async {
@@ -253,8 +255,30 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
       _textureId = (res['textureId'] as num).toInt();
       _videoW = (res['width'] as num).toInt();
       _videoH = (res['height'] as num).toInt();
+      _encoderTier = '';
       _error = null;
     });
+  }
+
+  String get _shortTierBadge {
+    if (_encoderTier.contains('GPU')) return 'GPU';
+    if (_encoderTier == 'CPU') return 'CPU';
+    return 'H264';
+  }
+
+  String get _detailTierLabel {
+    switch (_encoderTier) {
+      case 'GPU':
+        return 'CPU濾幀+GPU硬編';
+      case 'GL+GPU':
+        return 'GL縮放+GPU硬編';
+      case 'CPU+GPU':
+        return 'CPU縮放+GPU硬編';
+      case 'CPU':
+        return 'CPU軟編保底';
+      default:
+        return 'H.264';
+    }
   }
 
   void _startFpsMonitor() {
@@ -265,10 +289,15 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
       try {
         final total =
             await _screenChannel.invokeMethod<int>('getH264Frames') ?? 0;
+        final tier =
+            await _screenChannel.invokeMethod<String>('getEncoderTier') ?? '';
         final delta = total - _lastDecodedFrames;
         _lastDecodedFrames = total;
         if (mounted) {
-          setState(() => _fps = delta.clamp(0, 120));
+          setState(() {
+            _fps = delta.clamp(0, 120);
+            if (tier.isNotEmpty) _encoderTier = tier;
+          });
         }
       } catch (_) {}
     });
@@ -624,18 +653,20 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
         },
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
-          width: 46,
-          height: 46,
+          width: 48,
+          height: 48,
           decoration: BoxDecoration(
             color: _toolbarExpanded
                 ? const Color(0xE60EA5E9)
-                : const Color(0x990F172A),
+                : const Color(0xB30F172A),
             shape: BoxShape.circle,
             border: Border.all(
               color: _toolbarExpanded
                   ? const Color(0xFF7DD3FC)
-                  : Colors.white24,
-              width: 1.2,
+                  : (_encoderTier == 'CPU'
+                      ? const Color(0x99FBBF24)
+                      : const Color(0x8834D399)),
+              width: 1.3,
             ),
             boxShadow: const [
               BoxShadow(color: Colors.black54, blurRadius: 8),
@@ -644,17 +675,25 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(
-                _toolbarExpanded ? Icons.close_rounded : Icons.tune_rounded,
-                size: 18,
-                color: Colors.white,
-              ),
+              if (_toolbarExpanded)
+                const Icon(Icons.close_rounded, size: 18, color: Colors.white)
+              else
+                Text(
+                  _shortTierBadge,
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w800,
+                    color: _encoderTier == 'CPU'
+                        ? const Color(0xFFFCD34D)
+                        : const Color(0xFF38BDF8),
+                  ),
+                ),
               Text(
                 (_fps <= 3 && _lastDecodedFrames > 0 && _error == null)
                     ? '省流'
                     : '$_fps',
                 style: TextStyle(
-                  fontSize: 9,
+                  fontSize: 9.5,
                   fontWeight: FontWeight.w700,
                   color: _error != null
                       ? const Color(0xFFFCA5A5)
@@ -693,8 +732,11 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
               children: [
                 _ToolPill(
                   icon: _controlMode.icon,
-                  label: _controlMode.label,
-                  active: _controlMode != _ControlMode.trackpad,
+                  label: '模式:${_controlMode.label}',
+                  active: true,
+                  activeColor: _controlMode == _ControlMode.trackpad
+                      ? const Color(0xFF0369A1)
+                      : const Color(0xFF7C3AED),
                   onTap: _cycleControlMode,
                 ),
                 const SizedBox(width: 6),
@@ -724,7 +766,7 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
                 const SizedBox(width: 6),
                 _ToolPill(
                   icon: Icons.settings_rounded,
-                  label: '設定',
+                  label: '${_preset.shortLabel}·$_shortTierBadge',
                   active: _showSettings,
                   onTap: () => setState(() => _showSettings = !_showSettings),
                 ),
@@ -948,11 +990,14 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
                 const Spacer(),
                 Text(
                   (_fps <= 3 && _lastDecodedFrames > 0 && _error == null)
-                      ? '靜止省流 · H.264'
-                      : '$_fps fps · H.264',
-                  style: const TextStyle(
-                    color: Color(0xFF34D399),
-                    fontSize: 11,
+                      ? '靜止省流 · $_detailTierLabel'
+                      : '$_fps fps · $_detailTierLabel',
+                  style: TextStyle(
+                    color: _encoderTier == 'CPU'
+                        ? const Color(0xFFFCD34D)
+                        : const Color(0xFF34D399),
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ],
@@ -1027,20 +1072,6 @@ class _RemoteDesktopPageState extends State<RemoteDesktopPage>
               ],
             ),
             const Divider(color: Colors.white12, height: 14),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: _wakeHostScreen,
-                icon: const Icon(Icons.wb_sunny_rounded, size: 15),
-                label: const Text('喚醒電腦螢幕', style: TextStyle(fontSize: 12)),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: const Color(0xFF38BDF8),
-                  side: const BorderSide(color: Color(0x5538BDF8)),
-                  visualDensity: VisualDensity.compact,
-                ),
-              ),
-            ),
-            const SizedBox(height: 6),
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(

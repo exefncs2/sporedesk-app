@@ -141,6 +141,11 @@ class MainActivity : FlutterFragmentActivity() {
                     result.success(count)
                 }
 
+                "getEncoderTier" -> {
+                    val tier = h264Decoder?.encoderTier ?: ""
+                    result.success(tier)
+                }
+
                 "startAudio" -> {
                     stopAudioInternal()
                     val player = AudioPcmPlayer(
@@ -379,6 +384,8 @@ class H264SurfaceDecoder(
     private var startNs = System.nanoTime()
     private val bufferInfo = MediaCodec.BufferInfo()
     val decodedFrames = AtomicLong(0)
+    @Volatile
+    var encoderTier: String = ""
 
     private fun extractNalType(nal: ByteArray): Int {
         if (nal.size >= 5 && nal[0].toInt() == 0 && nal[1].toInt() == 0 && nal[2].toInt() == 0 && nal[3].toInt() == 1) {
@@ -416,6 +423,22 @@ class H264SurfaceDecoder(
         synchronized(lock) {
             if (released || nal.size < 4) return
             val nalType = extractNalType(nal)
+            if (nalType == 6) {
+                val latin = String(nal, Charsets.ISO_8859_1)
+                val marker = "SPORE_TIER:"
+                val idx = latin.indexOf(marker)
+                if (idx >= 0) {
+                    val parsed = latin.substring(idx + marker.length)
+                        .takeWhile { it.isLetterOrDigit() || it == '+' || it == '-' }
+                    if (parsed.isNotEmpty()) {
+                        encoderTier = parsed
+                    }
+                    return
+                }
+                if (encoderTier.isEmpty() && latin.contains("x264")) {
+                    encoderTier = "CPU"
+                }
+            }
             if (nalType == 7) {
                 sps = nal.copyOf()
                 ensureCodecStarted()
